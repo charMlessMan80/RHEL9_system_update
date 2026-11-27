@@ -1,0 +1,293 @@
+---
+# Mise à jour système d'un parc RHEL 9, redémarrage seulement si le critère
+# D3 l'exige. Les identifiants Dnn (décisions), Onn (points ouverts) et
+# « Journal Lnn » (preuves) renvoient à un fichier de décisions et à un
+# journal de preuves qui ne sont pas publiés dans ce dépôt. @VERIF marque
+# un point non établi, suivi de l'endroit où le confirmer.
+#
+# Exécuté le 2026-11-26 sur la seule VM d'essai AlmaLinux 9.9 (O31) ;
+# jamais sur RHEL 9. Ne touche pas à UPDATEDEFAULT (O27).
+# Mode --check refusé par une garde (première tâche) : grubby --set-default
+# et le redémarrage ne se simulent pas honnêtement.
+
+- name: Mettre à jour et ne redémarrer que si D3 l'exige
+  hosts: all
+  # D4 : une machine à la fois ; un échec de l'unique hôte du lot arrête les
+  # lots suivants (Journal L25, playbook_executor.py:189-195).
+  serial: 1
+  # Faits nécessaires à la garde d'entrée.
+  gather_facts: true
+  vars:
+    # D10, D13 : noms mesurés sur la VM d'essai AlmaLinux 9.9 seulement
+    # (Journal L35, L45). Nom sur RHEL 9 non relevé : O18, O19.
+    update_plugin_package: python3-dnf-plugins-core
+    update_grubby_package: grubby
+  tasks:
+    # Le module command est sauté en mode check sans creates/removes
+    # (ansible-doc ansible.builtin.command, NOTES) : cette lecture sert aussi
+    # de sonde du mode check.
+    - name: Lire le noyau en cours avant toute action
+      ansible.builtin.command:
+        argv:
+          - uname
+          - -r
+      register: update_running_initial
+      changed_when: false
+      failed_when: >-
+        update_running_initial.rc != 0
+        or update_running_initial.stdout_lines | length != 1
+
+    - name: Refuser le mode check
+      ansible.builtin.assert:
+        that:
+          - update_running_initial is not skipped
+        fail_msg: >-
+          Mode check refusé : grubby --set-default et le redémarrage ne
+          peuvent pas être simulés ; lancer sans --check.
+
+    # Proposition non validée par le propriétaire.
+    # Mesuré sur la VM AlmaLinux 9.9 (essai du 2026-11-26) : famille RedHat,
+    # version majeure la chaîne '9'. Sur RHEL 9, valeurs non relevées.
+    # @VERIF : faits os_family et distribution_major_version relevés sur le
+    # parc (O4).
+    - name: Refuser une cible qui n'est pas Red Hat 9
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == 'RedHat'
+          - ansible_facts['distribution_major_version'] == '9'
+        fail_msg: >-
+          Cible refusée : famille {{ ansible_facts['os_family'] }},
+          version majeure {{ ansible_facts['distribution_major_version'] }} ;
+          attendu RedHat 9.
+
+    # D10. Élévation : aucune installation sans élévation n'a été tentée ;
+    # Journal L41, B0 concerne une mise à jour (dnf -y upgrade kernel).
+    - name: Installer le greffon dnf needs-restarting s'il manque
+      ansible.builtin.dnf:
+        name: "{{ update_plugin_package }}"
+        state: present
+      become: true
+      register: update_plugin_install
+
+    # D13. Élévation : même remarque que pour le greffon.
+    - name: Installer grubby s'il manque
+      ansible.builtin.dnf:
+        name: "{{ update_grubby_package }}"
+        state: present
+      become: true
+      register: update_grubby_install
+
+    # D2, D11 : tous les paquets ; ni exclude ni disable_excludes, les
+    # exclusions de dnf.conf s'appliquent. best laissé à la distribution
+    # (O11). Élévation : Journal L41, B0.
+    # Exception de lint package-latest (D14), marquée en fin de nom de la
+    # tâche : la mise à jour de tous les paquets est l'objet du playbook
+    # (D1, D2) ; exception autorisée par le propriétaire le 2026-11-26.
+    - name: Mettre à jour tous les paquets  # noqa: package-latest
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+      become: true
+      register: update_upgrade
+
+    # D12, O26 : désignation mesurée sur la VM (Journal L46, L7) ; l'ordre de
+    # latest() n'est pas lu. Paquet interrogé : kernel (O32). Sans élévation,
+    # comme mesuré sur la VM AlmaLinux (Journal L45, K6).
+    # Mesuré sur la VM AlmaLinux, par SSH et non par Ansible (Journal L57, K2,
+    # K3) : sans élévation, ces interrogations dnf écrivent dans un cache du
+    # compte sous /var/tmp. changed_when: false s'entend de l'état du système
+    # que gère le playbook. RHEL 9 non éprouvé (O43). Vaut aussi pour les deux
+    # tâches needs-restarting plus bas.
+    - name: Désigner le noyau installé le plus haut
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - -q
+          - repoquery
+          - --installed
+          - --latest-limit=1
+          - --qf
+          - "%{version}-%{release}.%{arch}"
+          - kernel
+      register: update_kernel_highest
+      changed_when: false
+      failed_when: >-
+        update_kernel_highest.rc != 0
+        or update_kernel_highest.stdout_lines | length != 1
+        or update_kernel_highest.stdout
+        is not match('[0-9][0-9.]*-[^ ]+[.][a-z0-9_]+$')
+
+    - name: Former le chemin du noyau cible
+      ansible.builtin.set_fact:
+        update_kernel_target: >-
+          /boot/vmlinuz-{{ update_kernel_highest.stdout }}
+
+    # D3 (règles de lecture) : sous élévation ; sans, rc 0 et sortie fausse
+    # /boot (Journal L36, V9).
+    - name: Lire le noyau par défaut avant correction
+      ansible.builtin.command:
+        argv:
+          - grubby
+          - --default-kernel
+      become: true
+      register: update_default_before
+      changed_when: false
+      failed_when: >-
+        update_default_before.rc != 0
+        or update_default_before.stdout_lines | length != 1
+        or update_default_before.stdout is not match('/boot/vmlinuz-')
+
+    # D12 : forcer partout. Élévation : sans, rc 1 et rien d'écrit
+    # (Journal L46, W1).
+    - name: Fixer le noyau par défaut sur le plus haut
+      ansible.builtin.command:
+        argv:
+          - grubby
+          - --set-default={{ update_kernel_target }}
+      become: true
+      when: update_default_before.stdout != update_kernel_target
+      register: update_set_default
+      changed_when: true
+      failed_when: update_set_default.rc != 0
+
+    # D3 (règle de lecture du 2026-11-26) : relire, le rc ne suffit pas
+    # (Journal L46, W1 à W4).
+    - name: Relire le noyau par défaut après correction
+      ansible.builtin.command:
+        argv:
+          - grubby
+          - --default-kernel
+      become: true
+      register: update_default_after
+      changed_when: false
+      failed_when: >-
+        update_default_after.rc != 0
+        or update_default_after.stdout_lines | length != 1
+        or update_default_after.stdout is not match('/boot/vmlinuz-')
+
+    - name: Vérifier que le noyau par défaut est la cible
+      ansible.builtin.assert:
+        that:
+          - update_default_after.stdout == update_kernel_target
+        fail_msg: >-
+          Noyau par défaut {{ update_default_after.stdout }} différent de la
+          cible {{ update_kernel_target }} après grubby --set-default.
+
+    # D3 : l'outil se lit par le rc ET la phrase ; toute autre sortie échoue
+    # (Journal L35, L36, L41). Sans élévation, comme mesuré sur la VM
+    # AlmaLinux (Journal L36, V2).
+    # LC_ALL=C : effet non prouvé (O14).
+    # Cache dnf du compte sous /var/tmp : voir la tâche « Désigner le noyau
+    # installé le plus haut » (Journal L57, K2, mesuré sans LC_ALL=C).
+    - name: Interroger dnf needs-restarting -r
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - needs-restarting
+          - -r
+      environment:
+        LC_ALL: C
+      register: update_restart_hint
+      changed_when: false
+      failed_when: >-
+        not ((update_restart_hint.rc == 0
+        and update_restart_hint.stdout_lines
+        is contains('Reboot should not be necessary.'))
+        or (update_restart_hint.rc == 1
+        and update_restart_hint.stdout_lines
+        is contains('Reboot is required to fully utilize these updates.')))
+
+    - name: Former le chemin du noyau en cours
+      ansible.builtin.set_fact:
+        update_running_path: >-
+          /boot/vmlinuz-{{ update_running_initial.stdout }}
+
+    # D3 (état du 2026-11-26) : outil « requis » OU noyau en cours différent
+    # du défaut relu ; un seul redémarrage. Élévation : le redémarrage exercé
+    # à la main l'a été sous élévation (Journal L41, D1). Module joué par ce
+    # playbook sur la VM d'essai (Journal L51, N1 ; L52, P7).
+    # reboot_timeout laissé à 600 s par phase ; durée réelle non mesurée (O7).
+    - name: Redémarrer
+      ansible.builtin.reboot:
+      become: true
+      when: >-
+        update_restart_hint.rc == 1
+        or update_running_path != update_default_after.stdout
+      register: update_reboot
+
+    # D5 : relevés finaux, joués sur toute machine. Sans redémarrage, ils
+    # relisent un état que D3 a déjà jugé conforme.
+    - name: Lire le noyau en cours final
+      ansible.builtin.command:
+        argv:
+          - uname
+          - -r
+      register: update_running_final
+      changed_when: false
+      failed_when: >-
+        update_running_final.rc != 0
+        or update_running_final.stdout_lines | length != 1
+
+    - name: Lire le noyau par défaut final
+      ansible.builtin.command:
+        argv:
+          - grubby
+          - --default-kernel
+      become: true
+      register: update_default_final
+      changed_when: false
+      failed_when: >-
+        update_default_final.rc != 0
+        or update_default_final.stdout_lines | length != 1
+        or update_default_final.stdout is not match('/boot/vmlinuz-')
+
+    # D5 : « plus rien à redémarrer » ; seule la réponse « non requis »
+    # passe. Cache dnf du compte sous /var/tmp : voir la tâche « Désigner le
+    # noyau installé le plus haut » (Journal L57, K2).
+    - name: Vérifier que needs-restarting ne demande plus rien
+      ansible.builtin.command:
+        argv:
+          - dnf
+          - needs-restarting
+          - -r
+      environment:
+        LC_ALL: C
+      register: update_restart_final
+      changed_when: false
+      failed_when: >-
+        update_restart_final.rc != 0
+        or update_restart_final.stdout_lines
+        is not contains('Reboot should not be necessary.')
+
+    - name: Former le chemin du noyau en cours final
+      ansible.builtin.set_fact:
+        update_running_final_path: >-
+          /boot/vmlinuz-{{ update_running_final.stdout }}
+
+    # D5, précisée par D12 : en cours = défaut = noyau désigné le plus haut.
+    - name: Vérifier le noyau final
+      ansible.builtin.assert:
+        that:
+          - update_default_final.stdout == update_running_final_path
+          - update_default_final.stdout == update_kernel_target
+        fail_msg: >-
+          Contrôle D5 en échec : en cours {{ update_running_final.stdout }},
+          défaut {{ update_default_final.stdout }},
+          cible {{ update_kernel_target }}.
+
+    - name: Rendre compte pour cette machine
+      ansible.builtin.debug:
+        msg:
+          - "Mise à jour appliquée : {{ update_upgrade is changed }}"
+          - "Greffon installé : {{ update_plugin_install is changed }}"
+          - "grubby installé : {{ update_grubby_install is changed }}"
+          - >-
+            Noyau par défaut modifié : {{ update_set_default is changed }}
+            (de {{ update_default_before.stdout }}
+            vers {{ update_default_after.stdout }})
+          - "Redémarrée : {{ update_reboot is not skipped }}"
+          - >-
+            Branche outil requis : {{ update_restart_hint.rc == 1 }} ;
+            branche en cours différent du défaut :
+            {{ update_running_path != update_default_after.stdout }}
+          - "Noyau en cours final : {{ update_running_final.stdout }}"

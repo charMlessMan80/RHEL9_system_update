@@ -1,0 +1,29 @@
+# Ce dépôt est public : rien de ce qui décrit le parc réel ne doit être suivi.
+
+# Inventaires réels — noms d'hôtes et adresses du parc.
+/inventory/
+/inventaire/
+hosts
+hosts.ini
+hosts.yml
+hosts.yaml
+*.inventory
+
+# Variables par hôte ou par groupe — peuvent porter des noms et des adresses du parc.
+host_vars/
+group_vars/
+
+# Clés et secrets — clés SSH (privées et publiques), certificats, mots de passe de coffre.
+id_*
+*.pem
+*.key
+*.ppk
+.vault_pass*
+vault-password*
+
+# Fichiers de reprise d'Ansible — listent les hôtes en échec.
+*.retry
+
+# Disques et images de la VM d'essai — vivent hors dépôt.
+*.qcow2
+*.iso
