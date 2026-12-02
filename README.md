@@ -1,29 +1,29 @@
-# Mise à jour système RHEL 9 avec Ansible
+# RHEL 9 system update with Ansible
 
-Playbook qui met à jour les paquets d'un parc RHEL 9, fixe par défaut le
-noyau installé le plus haut et ne redémarre que si c'est nécessaire.
+Playbook that updates the packages on a fleet of RHEL 9 hosts, sets the
+highest installed kernel as the default and reboots only when needed.
 
-> **Avertissement.** Exécuté uniquement sur une machine virtuelle d'essai
-> AlmaLinux 9.9, jamais sur RHEL 9 ni sur un parc réel : à valider avant usage.
+> **Warning.** Tested only on an AlmaLinux 9.9 test virtual machine; it has
+> never been run on RHEL 9 or on a real fleet. Validate before use.
 
-## Ce que fait le playbook
+## What the playbook does
 
-Une machine à la fois (`serial: 1`) :
+One host at a time (`serial: 1`):
 
-- refuse le mode check et toute cible hors famille `RedHat` version 9 ;
-- installe `python3-dnf-plugins-core` (pour `dnf needs-restarting`) et
-  `grubby` s'ils manquent ;
-- met à jour tous les paquets ; les exclusions de `dnf.conf` s'appliquent ;
-- fixe par défaut le noyau installé le plus haut (`grubby --set-default`)
-  s'il ne l'est pas déjà, puis le relit ;
-- redémarre si le critère ci-dessous est vrai ;
-- vérifie qu'à la fin le noyau en cours, le noyau par défaut et le noyau
-  installé le plus haut sont le même, et que `dnf needs-restarting -r` ne
-  demande plus de redémarrage.
+- refuses check mode and any target outside the `RedHat` family version 9;
+- installs `python3-dnf-plugins-core` (for `dnf needs-restarting`) and
+  `grubby` if they are missing;
+- updates all packages; the exclusions in `dnf.conf` apply;
+- sets the highest installed kernel as the default (`grubby --set-default`)
+  if it is not already, then reads it again;
+- reboots if the criterion below is true;
+- checks that at the end the running kernel, the default kernel and the
+  highest installed kernel are the same, and that `dnf needs-restarting -r`
+  no longer asks for a reboot.
 
-Il ne modifie pas `UPDATEDEFAULT` (`/etc/sysconfig/kernel`).
+It does not modify `UPDATEDEFAULT` (`/etc/sysconfig/kernel`).
 
-## Critère de redémarrage
+## Reboot criterion
 
 ```yaml
 when: >-
@@ -31,28 +31,28 @@ when: >-
   or update_running_path != update_default_after.stdout
 ```
 
-La machine redémarre, une seule fois, si `dnf needs-restarting -r` rend le
-code 1, ou si le noyau en cours au début du play n'est pas le noyau par défaut
-relu après correction.
+The host reboots, once, if `dnf needs-restarting -r` returns code 1, or if
+the kernel running at the start of the play is not the default kernel read
+again after correction.
 
-## Prérequis
+## Requirements
 
-- Cibles : famille `RedHat`, version majeure `9`.
-- Élévation : les tâches d'installation, de mise à jour, de `grubby` et de
-  redémarrage utilisent `become: true`.
-- Modules : uniquement `ansible.builtin`.
+- Targets: `RedHat` family, major version `9`.
+- Privilege escalation: the install, update, `grubby` and reboot tasks use
+  `become: true`.
+- Modules: `ansible.builtin` only.
 
-## Lancement
+## Usage
 
 ```sh
-ansible-playbook -i <inventaire> --limit <machine> -v update.yml
+ansible-playbook -i <inventory> --limit <host> -v update.yml
 ```
 
-- Le play vise `hosts: all` : sans `--limit`, il s'applique à toutes les
-  machines de l'inventaire, une à la fois.
-- `--check` est refusé : `grubby --set-default` et le redémarrage ne peuvent
-  pas être simulés.
+- The play targets `hosts: all`: without `--limit`, it applies to every host
+  in the inventory, one at a time.
+- `--check` is refused: `grubby --set-default` and the reboot cannot be
+  simulated.
 
-## Licence
+## License
 
-MIT — voir le fichier `LICENSE`.
+MIT — see the `LICENSE` file.

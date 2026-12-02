@@ -1,23 +1,23 @@
 ---
-# Met à jour tous les paquets d'un parc RHEL 9, fixe par défaut le noyau
-# installé le plus haut et ne redémarre que si c'est nécessaire.
-# Exécuté sur AlmaLinux 9.9 uniquement ; à valider avant usage sur RHEL 9.
-# Le mode --check est refusé : grubby --set-default et le redémarrage ne
-# peuvent pas être simulés. Ne modifie pas UPDATEDEFAULT.
+# Updates all packages on a fleet of RHEL 9 hosts, sets the highest
+# installed kernel as the default and reboots only when needed.
+# Tested on AlmaLinux 9.9 only; validate before use on RHEL 9.
+# Check mode (--check) is refused: grubby --set-default and the reboot
+# cannot be simulated. Does not modify UPDATEDEFAULT.
 
-- name: Mettre à jour et ne redémarrer que si c'est nécessaire
+- name: Update and reboot only when needed
   hosts: all
-  # Une machine à la fois ; l'échec d'une machine arrête les suivantes.
+  # One host at a time; a failed host stops the remaining ones.
   serial: 1
-  # Faits nécessaires au contrôle de la cible.
+  # Facts needed to check the target.
   gather_facts: true
   vars:
     update_plugin_package: python3-dnf-plugins-core
     update_grubby_package: grubby
   tasks:
-    # Le module command est sauté en mode check (ni creates ni removes) :
-    # cette lecture sert aussi de sonde du mode check.
-    - name: Lire le noyau en cours avant toute action
+    # The command module is skipped in check mode (no creates or removes):
+    # this read also serves as a check mode probe.
+    - name: Read the running kernel before any action
       ansible.builtin.command:
         argv:
           - uname
@@ -28,49 +28,49 @@
         update_running_initial.rc != 0
         or update_running_initial.stdout_lines | length != 1
 
-    - name: Refuser le mode check
+    - name: Refuse check mode
       ansible.builtin.assert:
         that:
           - update_running_initial is not skipped
         fail_msg: >-
-          Mode check refusé : grubby --set-default et le redémarrage ne
-          peuvent pas être simulés ; lancer sans --check.
+          Check mode refused: grubby --set-default and the reboot cannot
+          be simulated; run without --check.
 
-    - name: Refuser une cible qui n'est pas Red Hat 9
+    - name: Refuse a target outside the RedHat family, major version 9
       ansible.builtin.assert:
         that:
           - ansible_facts['os_family'] == 'RedHat'
           - ansible_facts['distribution_major_version'] == '9'
         fail_msg: >-
-          Cible refusée : famille {{ ansible_facts['os_family'] }},
-          version majeure {{ ansible_facts['distribution_major_version'] }} ;
-          attendu RedHat 9.
+          Target refused: family {{ ansible_facts['os_family'] }},
+          major version {{ ansible_facts['distribution_major_version'] }};
+          expected RedHat 9.
 
-    - name: Installer le greffon dnf needs-restarting s'il manque
+    - name: Install the dnf needs-restarting plugin if missing
       ansible.builtin.dnf:
         name: "{{ update_plugin_package }}"
         state: present
       become: true
       register: update_plugin_install
 
-    - name: Installer grubby s'il manque
+    - name: Install grubby if missing
       ansible.builtin.dnf:
         name: "{{ update_grubby_package }}"
         state: present
       become: true
       register: update_grubby_install
 
-    # Ni exclude ni disable_excludes : les exclusions de dnf.conf s'appliquent.
-    # noqa package-latest : mettre à jour tous les paquets est l'objet du
+    # Neither exclude nor disable_excludes: the exclusions in dnf.conf apply.
+    # noqa package-latest: updating all packages is the purpose of the
     # playbook.
-    - name: Mettre à jour tous les paquets  # noqa: package-latest
+    - name: Update all packages  # noqa: package-latest
       ansible.builtin.dnf:
         name: "*"
         state: latest
       become: true
       register: update_upgrade
 
-    - name: Désigner le noyau installé le plus haut
+    - name: Determine the highest installed kernel
       ansible.builtin.command:
         argv:
           - dnf
@@ -89,14 +89,14 @@
         or update_kernel_highest.stdout
         is not match('[0-9][0-9.]*-[^ ]+[.][a-z0-9_]+$')
 
-    - name: Former le chemin du noyau cible
+    - name: Build the target kernel path
       ansible.builtin.set_fact:
         update_kernel_target: >-
           /boot/vmlinuz-{{ update_kernel_highest.stdout }}
 
-    # grubby se lit sous élévation : sans, il peut rendre rc 0 et une sortie
-    # fausse (/boot).
-    - name: Lire le noyau par défaut avant correction
+    # grubby is read with privilege escalation: without it, it may return
+    # rc 0 and a wrong output (/boot).
+    - name: Read the default kernel before correction
       ansible.builtin.command:
         argv:
           - grubby
@@ -109,7 +109,7 @@
         or update_default_before.stdout_lines | length != 1
         or update_default_before.stdout is not match('/boot/vmlinuz-')
 
-    - name: Fixer le noyau par défaut sur le plus haut
+    - name: Set the default kernel to the highest
       ansible.builtin.command:
         argv:
           - grubby
@@ -120,8 +120,8 @@
       changed_when: true
       failed_when: update_set_default.rc != 0
 
-    # Le code de retour de grubby --set-default ne suffit pas : on relit.
-    - name: Relire le noyau par défaut après correction
+    # The return code of grubby --set-default is not enough: read it again.
+    - name: Read the default kernel again after correction
       ansible.builtin.command:
         argv:
           - grubby
@@ -134,17 +134,17 @@
         or update_default_after.stdout_lines | length != 1
         or update_default_after.stdout is not match('/boot/vmlinuz-')
 
-    - name: Vérifier que le noyau par défaut est la cible
+    - name: Check that the default kernel is the target
       ansible.builtin.assert:
         that:
           - update_default_after.stdout == update_kernel_target
         fail_msg: >-
-          Noyau par défaut {{ update_default_after.stdout }} différent de la
-          cible {{ update_kernel_target }} après grubby --set-default.
+          Default kernel {{ update_default_after.stdout }} differs from the
+          target {{ update_kernel_target }} after grubby --set-default.
 
-    # La réponse se lit par le code de retour ET la phrase : rc 0 « non
-    # requis » ou rc 1 « requis » ; toute autre réponse fait échouer.
-    - name: Interroger dnf needs-restarting -r
+    # The answer is read from the return code AND the sentence: rc 0 "not
+    # required" or rc 1 "required"; any other answer fails.
+    - name: Query dnf needs-restarting -r
       ansible.builtin.command:
         argv:
           - dnf
@@ -162,14 +162,14 @@
         and update_restart_hint.stdout_lines
         is contains('Reboot is required to fully utilize these updates.')))
 
-    - name: Former le chemin du noyau en cours
+    - name: Build the running kernel path
       ansible.builtin.set_fact:
         update_running_path: >-
           /boot/vmlinuz-{{ update_running_initial.stdout }}
 
-    # Un seul redémarrage : si needs-restarting le demande (rc 1) ou si le
-    # noyau en cours n'est pas le noyau par défaut relu.
-    - name: Redémarrer
+    # A single reboot: if needs-restarting asks for it (rc 1) or if the
+    # running kernel is not the default kernel read again.
+    - name: Reboot
       ansible.builtin.reboot:
       become: true
       when: >-
@@ -177,8 +177,8 @@
         or update_running_path != update_default_after.stdout
       register: update_reboot
 
-    # Contrôles finaux, joués sur toute machine, redémarrée ou non.
-    - name: Lire le noyau en cours final
+    # Final checks, run on every host, rebooted or not.
+    - name: Read the final running kernel
       ansible.builtin.command:
         argv:
           - uname
@@ -189,7 +189,7 @@
         update_running_final.rc != 0
         or update_running_final.stdout_lines | length != 1
 
-    - name: Lire le noyau par défaut final
+    - name: Read the final default kernel
       ansible.builtin.command:
         argv:
           - grubby
@@ -202,8 +202,8 @@
         or update_default_final.stdout_lines | length != 1
         or update_default_final.stdout is not match('/boot/vmlinuz-')
 
-    # Seule la réponse « non requis » (rc 0) est acceptée.
-    - name: Vérifier que needs-restarting ne demande plus rien
+    # Only the "not required" answer (rc 0) is accepted.
+    - name: Check that needs-restarting no longer asks for anything
       ansible.builtin.command:
         argv:
           - dnf
@@ -218,35 +218,35 @@
         or update_restart_final.stdout_lines
         is not contains('Reboot should not be necessary.')
 
-    - name: Former le chemin du noyau en cours final
+    - name: Build the final running kernel path
       ansible.builtin.set_fact:
         update_running_final_path: >-
           /boot/vmlinuz-{{ update_running_final.stdout }}
 
-    # Noyau en cours = noyau par défaut = noyau installé le plus haut.
-    - name: Vérifier le noyau final
+    # Running kernel = default kernel = highest installed kernel.
+    - name: Check the final kernel
       ansible.builtin.assert:
         that:
           - update_default_final.stdout == update_running_final_path
           - update_default_final.stdout == update_kernel_target
         fail_msg: >-
-          Contrôle final en échec : en cours {{ update_running_final.stdout }},
-          défaut {{ update_default_final.stdout }},
-          cible {{ update_kernel_target }}.
+          Final check failed: running {{ update_running_final.stdout }},
+          default {{ update_default_final.stdout }},
+          target {{ update_kernel_target }}.
 
-    - name: Rendre compte pour cette machine
+    - name: Report for this host
       ansible.builtin.debug:
         msg:
-          - "Mise à jour appliquée : {{ update_upgrade is changed }}"
-          - "Greffon installé : {{ update_plugin_install is changed }}"
-          - "grubby installé : {{ update_grubby_install is changed }}"
+          - "Update applied: {{ update_upgrade is changed }}"
+          - "Plugin installed: {{ update_plugin_install is changed }}"
+          - "grubby installed: {{ update_grubby_install is changed }}"
           - >-
-            Noyau par défaut modifié : {{ update_set_default is changed }}
-            (de {{ update_default_before.stdout }}
-            vers {{ update_default_after.stdout }})
-          - "Redémarrée : {{ update_reboot is not skipped }}"
+            Default kernel changed: {{ update_set_default is changed }}
+            (from {{ update_default_before.stdout }}
+            to {{ update_default_after.stdout }})
+          - "Rebooted: {{ update_reboot is not skipped }}"
           - >-
-            Branche outil requis : {{ update_restart_hint.rc == 1 }} ;
-            branche en cours différent du défaut :
+            Tool-required branch: {{ update_restart_hint.rc == 1 }};
+            running-differs-from-default branch:
             {{ update_running_path != update_default_after.stdout }}
-          - "Noyau en cours final : {{ update_running_final.stdout }}"
+          - "Final running kernel: {{ update_running_final.stdout }}"
