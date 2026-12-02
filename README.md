@@ -52,6 +52,8 @@ ansible-playbook -i <inventory> --limit <host> -v update.yml
   in the inventory, one at a time.
 - `--check` is refused: `grubby --set-default` and the reboot cannot be
   simulated.
+- If privilege escalation requires a password on the targets, add
+  `--ask-become-pass` (`-K`).
 
 ## License
 
