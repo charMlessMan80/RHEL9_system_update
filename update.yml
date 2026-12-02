@@ -1,7 +1,7 @@
 ---
 # Updates all packages on a fleet of RHEL 9 hosts, sets the highest
 # installed kernel as the default and reboots only when needed.
-# Tested on AlmaLinux 9.9 only; validate before use on RHEL 9.
+# Tested on AlmaLinux 9.9 and on a single RHEL 9 host; validate before use.
 # Check mode (--check) is refused: grubby --set-default and the reboot
 # cannot be simulated. Does not modify UPDATEDEFAULT.
 

@@ -3,8 +3,8 @@
 Playbook that updates the packages on a fleet of RHEL 9 hosts, sets the
 highest installed kernel as the default and reboots only when needed.
 
-> **Warning.** Tested only on an AlmaLinux 9.9 test virtual machine; it has
-> never been run on RHEL 9 or on a real fleet. Validate before use.
+> **Warning.** Tested only on an AlmaLinux 9.9 test virtual machine and on a
+> single RHEL 9 host. Validate before use.
 
 ## What the playbook does
 
